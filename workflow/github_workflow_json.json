@@ -1,0 +1,160 @@
+{
+  "name": "AI Prospect Intelligence Engine",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "prospect-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "e448720a-54ab-4797-a745-09d0273b9f12",
+      "name": "Prospect Form Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1456, 480],
+      "webhookId": "11a47b4f-d9c1-4f19-8efb-616115d7f6f5"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.tavily.com/search",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"api_key\": \"YOUR_TAVILY_API_KEY\",\n  \"query\": \"={{ $json.body.full_name + ' ' + $json.body.company_name }}\",\n  \"search_depth\": \"advanced\",\n  \"max_results\": 5\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [-1248, 480],
+      "id": "ad7ff554-9ebb-41d4-aff1-8af6d76d7abd",
+      "name": "Web Enrichment — Tavily"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $('Prospect Form Webhook').first().json.body;\nconst tavilyResponse = $input.first().json;\n\nconst results = tavilyResponse.results || [];\n\nlet linkedin_url = '';\nlet twitter_url = '';\nlet company_website = '';\nlet social_signals = '';\nlet business_description = '';\nlet recent_news = '';\n\nresults.forEach(r => {\n  const url = r.url || '';\n  const content = r.content || '';\n  if (url.includes('linkedin.com') && !linkedin_url) linkedin_url = url;\n  if ((url.includes('twitter.com') || url.includes('x.com')) && !twitter_url) twitter_url = url;\n  if (!url.includes('linkedin.com') && !url.includes('twitter.com') && !url.includes('x.com') && !company_website) company_website = url;\n  social_signals += content.slice(0, 300) + '\\n';\n});\n\nlet tier = 3;\nif (linkedin_url && twitter_url) tier = 1;\nelse if (linkedin_url || twitter_url || company_website) tier = 2;\n\nconst tierLabel = tier === 1 ? 'Rich (LinkedIn + X + web)'\n                : tier === 2 ? 'Partial (some profiles found)'\n                : 'Form data only';\n\nreturn [{\n  json: {\n    full_name: body.full_name || '',\n    company_name: body.company_name || '',\n    email: body.email || '',\n    location: body.location || '',\n    business_type: body.business_type || '',\n    annual_revenue: body.annual_revenue || '',\n    biggest_challenge: body.biggest_challenge || '',\n    desired_outcome: body.desired_outcome || '',\n    how_heard: body.how_heard || '',\n    data_tier: tier,\n    tier_label: tierLabel,\n    linkedin_url,\n    twitter_url,\n    company_website,\n    business_description: social_signals.slice(0, 500),\n    recent_news,\n    social_signals: social_signals.slice(0, 800)\n  }\n}];"
+      },
+      "id": "bab1985b-c8e8-4f28-97c2-17569c90c2dd",
+      "name": "Parse & Merge Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-976, 480]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=YOUR_GEMINI_API_KEY",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"system_instruction\": {\n    \"parts\": [{ \"text\": \"You are an expert sales intelligence analyst for a high-end financial advisory firm that serves entrepreneurs and business owners. Generate a concise, personalized pre-call sales brief for an advisor. Be direct and insightful. Format output in markdown.\" }]\n  },\n  \"contents\": [{\n    \"parts\": [{ \"text\": \"Generate a pre-call sales brief.\\n\\n## FORM DATA\\n- Name: {{ $json.full_name }}\\n- Company: {{ $json.company_name }}\\n- Email: {{ $json.email }}\\n- Business type: {{ $json.business_type }}\\n- Annual revenue: {{ $json.annual_revenue }}\\n- Biggest challenge: {{ $json.biggest_challenge }}\\n- Desired outcome: {{ $json.desired_outcome }}\\n- How they heard: {{ $json.how_heard }}\\n\\n## ENRICHMENT DATA\\n- LinkedIn: {{ $json.linkedin_url }}\\n- Website: {{ $json.company_website }}\\n- Social signals: {{ $json.social_signals }}\\n\\n## OUTPUT FORMAT\\n### 1. Who they are\\n### 2. Their likely pain points (3 bullets)\\n### 3. Recommended service tier\\n### 4. Talking points for the call (3 bullets)\\n### 5. Watch-outs\" }]\n  }],\n  \"generationConfig\": {\n    \"maxOutputTokens\": 1500,\n    \"temperature\": 0.7\n  }\n}",
+        "options": {}
+      },
+      "id": "e524b143-61f8-4c37-af67-b66e7f88b492",
+      "name": "Gemini — Generate Sales Brief",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-736, 480]
+    },
+    {
+      "parameters": {
+        "jsCode": "const prospect = $('Parse & Merge Data').first().json;\nconst geminiResponse = $input.first().json;\n\nconst rawBrief = geminiResponse.candidates?.[0]?.content?.parts?.[0]?.text || 'Brief generation failed.';\n\nconst cleanBrief = rawBrief\n  .replace(/###\\s*/g, '')\n  .replace(/\\*\\*([^*]+)\\*\\*/g, '$1')\n  .replace(/^\\*\\s+/gm, '- ')\n  .trim();\n\nconst now = new Date();\nconst leadId = 'LEAD-' + now.getTime().toString(36).toUpperCase();\n\nreturn [{\n  json: {\n    ...prospect,\n    lead_id: leadId,\n    brief: cleanBrief,\n    created_at: now.toISOString(),\n    status: 'New Lead',\n    converted: false,\n    deal_value: 0\n  }\n}];"
+      },
+      "id": "b6bb5b0d-7321-49ce-a2b3-ac6bb20fe3e4",
+      "name": "Build Final Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-496, 480]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_URL",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Data",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "49aae283-b347-4c1b-b375-83999c962ee2",
+      "name": "Save to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [-256, 352]
+    },
+    {
+      "parameters": {
+        "sendTo": "YOUR_ADVISOR_EMAIL",
+        "subject": "=New Lead Brief: {{ $('Build Final Record').first().json.full_name }} — {{ $('Build Final Record').first().json.company_name }}",
+        "emailType": "html",
+        "message": "=<html><body style=\"font-family: Arial, sans-serif; max-width: 700px; margin: 0 auto; padding: 20px;\">\n<div style=\"background: #f0f4ff; border-left: 4px solid #2563eb; padding: 16px; margin-bottom: 24px; border-radius: 4px;\">\n  <h2 style=\"margin: 0 0 8px; color: #1e40af;\">New Prospect Brief</h2>\n  <p style=\"margin: 0; color: #374151;\"><strong>{{ $('Build Final Record').first().json.full_name }}</strong> &middot; {{ $('Build Final Record').first().json.company_name }} &middot; {{ $('Build Final Record').first().json.email }}</p>\n  <p style=\"margin: 4px 0 0; font-size: 13px; color: #6b7280;\">Lead ID: {{ $('Build Final Record').first().json.lead_id }} &middot; Data quality: {{ $('Build Final Record').first().json.tier_label }}</p>\n</div>\n<div style=\"background: white; border: 1px solid #e5e7eb; padding: 20px; border-radius: 8px; margin-bottom: 16px;\">\n  <h3 style=\"color: #111827; margin-top: 0;\">Quick Facts</h3>\n  <table style=\"width: 100%; border-collapse: collapse; font-size: 14px;\">\n    <tr><td style=\"padding: 6px 0; color: #6b7280; width: 40%;\">Business type</td><td>{{ $('Build Final Record').first().json.business_type }}</td></tr>\n    <tr><td style=\"padding: 6px 0; color: #6b7280;\">Annual revenue</td><td>{{ $('Build Final Record').first().json.annual_revenue }}</td></tr>\n    <tr><td style=\"padding: 6px 0; color: #6b7280;\">Biggest challenge</td><td>{{ $('Build Final Record').first().json.biggest_challenge }}</td></tr>\n    <tr><td style=\"padding: 6px 0; color: #6b7280;\">Desired outcome</td><td>{{ $('Build Final Record').first().json.desired_outcome }}</td></tr>\n    <tr><td style=\"padding: 6px 0; color: #6b7280;\">How they heard</td><td>{{ $('Build Final Record').first().json.how_heard }}</td></tr>\n  </table>\n</div>\n<div style=\"background: white; border: 1px solid #e5e7eb; padding: 20px; border-radius: 8px;\">\n  <h3 style=\"color: #111827; margin-top: 0;\">AI-Generated Sales Brief</h3>\n  <div style=\"font-size: 14px; line-height: 1.7; color: #374151; white-space: pre-wrap;\">{{ $('Build Final Record').first().json.brief }}</div>\n</div>\n</body></html>",
+        "options": {}
+      },
+      "id": "a8658315-a0a2-4b18-be8e-2b53df399a20",
+      "name": "Email Brief to Advisor",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [-256, 592]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"status\": \"success\", \"lead_id\": \"{{ $('Build Final Record').first().json.lead_id }}\", \"message\": \"Thank you! We'll be in touch shortly.\" }",
+        "options": {}
+      },
+      "id": "eb2d3717-afa1-48f2-a032-4eaf7d0b3532",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-256, 480]
+    }
+  ],
+  "connections": {
+    "Prospect Form Webhook": {
+      "main": [[{ "node": "Web Enrichment — Tavily", "type": "main", "index": 0 }]]
+    },
+    "Web Enrichment — Tavily": {
+      "main": [[{ "node": "Parse & Merge Data", "type": "main", "index": 0 }]]
+    },
+    "Parse & Merge Data": {
+      "main": [[{ "node": "Gemini — Generate Sales Brief", "type": "main", "index": 0 }]]
+    },
+    "Gemini — Generate Sales Brief": {
+      "main": [[{ "node": "Build Final Record", "type": "main", "index": 0 }]]
+    },
+    "Build Final Record": {
+      "main": [[
+        { "node": "Save to Google Sheets", "type": "main", "index": 0 },
+        { "node": "Email Brief to Advisor", "type": "main", "index": 0 },
+        { "node": "Webhook Response", "type": "main", "index": 0 }
+      ]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "availableInMCP": false
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
